@@ -1,0 +1,21 @@
+{
+  "name": "zj-00212-guardpro",
+  "version": "1.0.0",
+  "description": "通学专车护学专员管理系统",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "dev": "node src/app.js",
+    "seed": "node src/db/seed.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "better-sqlite3": "^12.10.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "moment": "^2.30.1"
+  }
+}
