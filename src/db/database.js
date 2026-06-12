@@ -1,17 +1,17 @@
-const Database = require('better-sqlite3');
-const path = require('path');
-const fs = require('fs');
+const Database = require("better-sqlite3");
+const path = require("path");
+const fs = require("fs");
 
-const dbDir = path.join(__dirname, '..', '..', 'data');
+const dbDir = path.join(__dirname, "..", "..", "data");
 if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
 }
 
-const dbPath = path.join(dbDir, 'guardpro.db');
+const dbPath = path.join(dbDir, "guardpro.db");
 const db = new Database(dbPath);
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+db.pragma("journal_mode = WAL");
+db.pragma("foreign_keys = ON");
 
 function initDatabase() {
   const createTables = db.transaction(() => {
@@ -127,6 +127,45 @@ function initDatabase() {
         FOREIGN KEY (schedule_id) REFERENCES schedules(id),
         FOREIGN KEY (specialist_id) REFERENCES specialists(id)
       );
+
+      CREATE TABLE IF NOT EXISTS students (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        gender TEXT,
+        school TEXT NOT NULL,
+        grade TEXT,
+        class TEXT,
+        student_no TEXT UNIQUE,
+        route_id INTEGER NOT NULL,
+        morning_pickup_stop_id INTEGER NOT NULL,
+        evening_dropoff_stop_id INTEGER NOT NULL,
+        parent_name TEXT NOT NULL,
+        parent_phone TEXT NOT NULL,
+        emergency_contact TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        remark TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        FOREIGN KEY (route_id) REFERENCES routes(id),
+        FOREIGN KEY (morning_pickup_stop_id) REFERENCES stops(id),
+        FOREIGN KEY (evening_dropoff_stop_id) REFERENCES stops(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS attendance_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        schedule_id INTEGER NOT NULL,
+        student_id INTEGER NOT NULL,
+        trip_direction TEXT NOT NULL,
+        stop_id INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        record_time TEXT,
+        remark TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (stop_id) REFERENCES stops(id),
+        UNIQUE(schedule_id, student_id, trip_direction)
+      );
     `);
 
     db.exec(`
@@ -136,11 +175,16 @@ function initDatabase() {
       CREATE INDEX IF NOT EXISTS idx_incidents_specialist ON incidents(specialist_id);
       CREATE INDEX IF NOT EXISTS idx_incidents_time ON incidents(incident_time);
       CREATE INDEX IF NOT EXISTS idx_trip_records_schedule ON trip_records(schedule_id);
+      CREATE INDEX IF NOT EXISTS idx_students_route ON students(route_id);
+      CREATE INDEX IF NOT EXISTS idx_students_status ON students(status);
+      CREATE INDEX IF NOT EXISTS idx_attendance_schedule ON attendance_records(schedule_id);
+      CREATE INDEX IF NOT EXISTS idx_attendance_student ON attendance_records(student_id);
+      CREATE INDEX IF NOT EXISTS idx_attendance_student_date ON attendance_records(student_id, created_at);
     `);
   });
 
   createTables();
-  console.log('数据库初始化完成');
+  console.log("数据库初始化完成");
 }
 
 initDatabase();
