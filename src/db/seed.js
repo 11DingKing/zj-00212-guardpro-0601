@@ -173,6 +173,19 @@ function seedData() {
         first_aid_expiry_date: "2027-10-20",
         address: "杭州市江干区下沙路1100号",
       },
+      {
+        name: "陆秀珍",
+        gender: "女",
+        phone: "13800138013",
+        id_card: "330102199703034567",
+        employee_no: "HX2024013",
+        hire_date: "2024-07-01",
+        training_certified: 1,
+        first_aid_certified: 1,
+        training_expiry_date: "2027-08-20",
+        first_aid_expiry_date: "2027-07-15",
+        address: "杭州市西湖区学院路1200号",
+      },
     ];
 
     const insertSpecialist = db.prepare(`INSERT INTO specialists 
@@ -360,6 +373,22 @@ function seedData() {
         cert_no: "JJ202510012",
         issue_date: "2025-10-20",
         expiry_date: "2027-10-20",
+        issuer: "杭州市红十字会",
+      },
+      {
+        specialist_idx: 12,
+        cert_type: "training",
+        cert_no: "PX202508013",
+        issue_date: "2025-08-20",
+        expiry_date: "2027-08-20",
+        issuer: "杭州市教育局护学培训中心",
+      },
+      {
+        specialist_idx: 12,
+        cert_type: "first_aid",
+        cert_no: "JJ202507013",
+        issue_date: "2025-07-15",
+        expiry_date: "2027-07-15",
         issuer: "杭州市红十字会",
       },
     ];
@@ -648,7 +677,7 @@ function seedData() {
 
     const today = moment();
     const weekStart = today.clone().startOf("isoWeek");
-    const qualifiedIndexes = [0, 1, 2, 3, 5, 7, 9, 10, 11];
+    const qualifiedIndexes = [0, 1, 2, 3, 5, 7, 9, 10, 11, 12];
     const drivers = [
       { name: "陈师傅", phone: "13900139001", vehicle: "浙A·12345" },
       { name: "李师傅", phone: "13900139002", vehicle: "浙A·23456" },
@@ -666,18 +695,44 @@ function seedData() {
     const scheduleIds = [];
     let scheduleCount = 0;
 
+    const usedSpecialistPerDay = {};
+
     for (let day = 0; day < 7; day++) {
       const scheduleDate = weekStart.clone().add(day, "days");
       const dateStr = scheduleDate.format("YYYY-MM-DD");
       const isPast = scheduleDate.isBefore(today, "day");
       const isToday = scheduleDate.isSame(today, "day");
 
+      if (!usedSpecialistPerDay[dateStr]) {
+        usedSpecialistPerDay[dateStr] = new Set();
+      }
+
       for (let routeIdx = 0; routeIdx < routeIds.length; routeIdx++) {
         const shifts = ["morning", "evening"];
         for (const shift of shifts) {
-          const qIndex =
-            (day * 10 + routeIdx * 2 + (shift === "morning" ? 0 : 1)) %
-            qualifiedIndexes.length;
+          let qIndex = -1;
+          for (let attempt = 0; attempt < qualifiedIndexes.length; attempt++) {
+            const candidate =
+              (day * 10 +
+                routeIdx * 2 +
+                (shift === "morning" ? 0 : 1) +
+                attempt) %
+              qualifiedIndexes.length;
+            const specialistId = specialistIds[qualifiedIndexes[candidate]];
+            if (!usedSpecialistPerDay[dateStr].has(specialistId)) {
+              qIndex = candidate;
+              break;
+            }
+          }
+          if (qIndex === -1) {
+            qIndex =
+              (day * 10 + routeIdx * 2 + (shift === "morning" ? 0 : 1)) %
+              qualifiedIndexes.length;
+          }
+
+          const chosenSpecialistId = specialistIds[qualifiedIndexes[qIndex]];
+          usedSpecialistPerDay[dateStr].add(chosenSpecialistId);
+
           const driver =
             drivers[
               (routeIdx + (shift === "morning" ? 0 : 2)) % drivers.length
@@ -727,7 +782,7 @@ function seedData() {
             schedule_date: dateStr,
             shift_type: shift,
             route_id: routeIds[routeIdx],
-            specialist_id: specialistIds[qualifiedIndexes[qIndex]],
+            specialist_id: chosenSpecialistId,
             vehicle_no: driver.vehicle,
             driver_name: driver.name,
             driver_phone: driver.phone,
@@ -845,10 +900,18 @@ function seedData() {
             alighted = onboardCount;
           }
         } else {
-          boarded = isFirst ? stop.student_count : 0;
-          alighted = isLast
-            ? onboardCount
-            : Math.max(0, Math.floor(stop.student_count * 0.8));
+          if (isFirst) {
+            boarded = stop.student_count;
+            alighted = 0;
+          } else if (isLast) {
+            boarded = 0;
+            alighted = onboardCount;
+          } else {
+            boarded = 0;
+            const maxAlight = onboardCount;
+            const desiredAlight = Math.floor(stop.student_count * 0.8);
+            alighted = Math.min(desiredAlight, maxAlight);
+          }
         }
 
         onboardCount = onboardCount + boarded - alighted;
