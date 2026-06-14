@@ -2,88 +2,21 @@ const express = require("express");
 const router = express.Router();
 const db = require("../db/database");
 const moment = require("moment");
+const { success, fail, getMonthDateRange } = require("../utils/helpers");
 const {
-  success,
-  fail,
-  isCertExpiringSoon,
-  isCertValid,
   checkSpecialistQualified,
-} = require("../utils/helpers");
+  getAllSpecialistsMonthlyStats,
+  getSpecialistMonthlyDetails,
+  getExpiringCertifications,
+  countQualifiedSpecialists,
+  countExpiringIn30Days,
+} = require("../services/specialistService");
 
 router.get("/specialists/monthly", (req, res) => {
   try {
     const { month, specialist_id } = req.query;
-    const now = moment();
-    const targetMonth = month || now.format("YYYY-MM");
-    const [year, m] = targetMonth.split("-").map(Number);
-    const startDate = moment([year, m - 1])
-      .startOf("month")
-      .format("YYYY-MM-DD");
-    const endDate = moment([year, m - 1])
-      .endOf("month")
-      .format("YYYY-MM-DD");
-
-    let whereSpecialist = "";
-    const queryParams = [];
-
-    if (specialist_id) {
-      whereSpecialist = "AND s.id = ?";
-    }
-
-    const sql = `
-      SELECT 
-        s.id,
-        s.name,
-        s.phone,
-        s.employee_no,
-        COUNT(sc.id) as total_schedules,
-        SUM(CASE WHEN sc.status = 'completed' THEN 1 ELSE 0 END) as completed_schedules,
-        SUM(CASE WHEN sc.status = 'in_progress' THEN 1 ELSE 0 END) as in_progress_schedules,
-        SUM(CASE WHEN sc.shift_type = 'morning' THEN 1 ELSE 0 END) as morning_shifts,
-        SUM(CASE WHEN sc.shift_type = 'evening' THEN 1 ELSE 0 END) as evening_shifts,
-        SUM(CASE WHEN sc.shift_type = 'both' THEN 1 ELSE 0 END) as both_shifts,
-        (SELECT COUNT(*) FROM incidents i 
-         WHERE i.specialist_id = s.id 
-         AND substr(i.incident_time, 1, 10) BETWEEN ? AND ?) as incident_count,
-        (SELECT SUM(tr.boarded_count) FROM trip_records tr
-         LEFT JOIN schedules sc2 ON tr.schedule_id = sc2.id
-         WHERE sc2.specialist_id = s.id
-         AND sc2.schedule_date BETWEEN ? AND ?
-         AND tr.trip_direction = 'go') as total_picked_up,
-        (SELECT SUM(tr.alighted_count) FROM trip_records tr
-         LEFT JOIN schedules sc2 ON tr.schedule_id = sc2.id
-         WHERE sc2.specialist_id = s.id
-         AND sc2.schedule_date BETWEEN ? AND ?
-         AND tr.trip_direction = 'return') as total_dropped_off
-      FROM specialists s
-      LEFT JOIN schedules sc ON s.id = sc.specialist_id 
-        AND sc.schedule_date BETWEEN ? AND ?
-      WHERE s.status = 'active' ${whereSpecialist}
-      GROUP BY s.id, s.name, s.phone, s.employee_no
-      ORDER BY completed_schedules DESC, total_schedules DESC
-    `;
-
-    queryParams.push(startDate, endDate);
-    queryParams.push(startDate, endDate);
-    queryParams.push(startDate, endDate);
-    queryParams.push(startDate, endDate);
-    if (specialist_id) {
-      queryParams.push(specialist_id);
-    }
-
-    const list = db.prepare(sql).all(...queryParams);
-
-    const listWithQualification = list.map((s) => ({
-      ...s,
-      qualification_status: checkSpecialistQualified(
-        db.prepare("SELECT * FROM specialists WHERE id = ?").get(s.id),
-      ),
-    }));
-
-    success(res, {
-      month: targetMonth,
-      list: listWithQualification,
-    });
+    const result = getAllSpecialistsMonthlyStats(db, month, specialist_id);
+    success(res, result);
   } catch (err) {
     fail(res, err.message);
   }
@@ -93,116 +26,11 @@ router.get("/specialists/:id/details", (req, res) => {
   try {
     const { id } = req.params;
     const { month } = req.query;
-    const now = moment();
-    const targetMonth = month || now.format("YYYY-MM");
-    const [year, m] = targetMonth.split("-").map(Number);
-    const startDate = moment([year, m - 1])
-      .startOf("month")
-      .format("YYYY-MM-DD");
-    const endDate = moment([year, m - 1])
-      .endOf("month")
-      .format("YYYY-MM-DD");
-
-    const specialist = db
-      .prepare("SELECT * FROM specialists WHERE id = ?")
-      .get(id);
-    if (!specialist) {
+    const result = getSpecialistMonthlyDetails(db, id, month);
+    if (!result) {
       return fail(res, "专员不存在", 1, 404);
     }
-
-    const schedules = db
-      .prepare(
-        `
-      SELECT sc.*, r.route_name, r.route_code
-      FROM schedules sc
-      LEFT JOIN routes r ON sc.route_id = r.id
-      WHERE sc.specialist_id = ? AND sc.schedule_date BETWEEN ? AND ?
-      ORDER BY sc.schedule_date DESC
-    `,
-      )
-      .all(id, startDate, endDate);
-
-    const incidents = db
-      .prepare(
-        `
-      SELECT * FROM incidents 
-      WHERE specialist_id = ? 
-      AND substr(incident_time, 1, 10) BETWEEN ? AND ?
-      ORDER BY incident_time DESC
-    `,
-      )
-      .all(id, startDate, endDate);
-
-    const incidentTypeCounts = db
-      .prepare(
-        `
-      SELECT incident_type, COUNT(*) as cnt
-      FROM incidents
-      WHERE specialist_id = ? 
-      AND substr(incident_time, 1, 10) BETWEEN ? AND ?
-      GROUP BY incident_type
-    `,
-      )
-      .all(id, startDate, endDate);
-
-    const tripStats = db
-      .prepare(
-        `
-      SELECT
-        SUM(CASE WHEN tr.trip_direction = 'go' THEN tr.boarded_count ELSE 0 END) as total_picked_up,
-        SUM(CASE WHEN tr.trip_direction = 'return' THEN tr.alighted_count ELSE 0 END) as total_dropped_off
-      FROM trip_records tr
-      LEFT JOIN schedules sc ON tr.schedule_id = sc.id
-      WHERE sc.specialist_id = ?
-      AND sc.schedule_date BETWEEN ? AND ?
-    `,
-      )
-      .get(id, startDate, endDate);
-
-    const certification = checkSpecialistQualified(specialist);
-
-    const morningShifts = schedules.filter(
-      (s) => s.shift_type === "morning",
-    ).length;
-    const eveningShifts = schedules.filter(
-      (s) => s.shift_type === "evening",
-    ).length;
-    const bothShifts = schedules.filter((s) => s.shift_type === "both").length;
-    const completedSchedules = schedules.filter(
-      (s) => s.status === "completed",
-    ).length;
-    const inProgressSchedules = schedules.filter(
-      (s) => s.status === "in_progress",
-    ).length;
-
-    success(res, {
-      specialist: {
-        id: specialist.id,
-        name: specialist.name,
-        phone: specialist.phone,
-        employee_no: specialist.employee_no,
-        status: specialist.status,
-        hire_date: specialist.hire_date,
-      },
-      month: targetMonth,
-      qualification: certification,
-      summary: {
-        total_schedules: schedules.length,
-        completed_schedules: completedSchedules,
-        in_progress_schedules: inProgressSchedules,
-        scheduled_schedules:
-          schedules.length - completedSchedules - inProgressSchedules,
-        morning_shifts: morningShifts,
-        evening_shifts: eveningShifts,
-        both_shifts: bothShifts,
-        total_incidents: incidents.length,
-        incidents_by_type: incidentTypeCounts,
-        total_picked_up: tripStats.total_picked_up || 0,
-        total_dropped_off: tripStats.total_dropped_off || 0,
-      },
-      schedules,
-      incidents,
-    });
+    success(res, result);
   } catch (err) {
     fail(res, err.message);
   }
@@ -211,107 +39,8 @@ router.get("/specialists/:id/details", (req, res) => {
 router.get("/certifications/expiring", (req, res) => {
   try {
     const { days = 30, type } = req.query;
-    const daysNum = parseInt(days);
-
-    const specialists = db
-      .prepare("SELECT * FROM specialists WHERE status = 'active' ORDER BY id")
-      .all();
-
-    const expiringList = [];
-
-    for (const sp of specialists) {
-      const certs = [];
-
-      if (!type || type === "training") {
-        if (
-          sp.training_expiry_date &&
-          isCertExpiringSoon(sp.training_expiry_date, daysNum)
-        ) {
-          const daysLeft = moment(sp.training_expiry_date).diff(
-            moment(),
-            "days",
-          );
-          certs.push({
-            cert_type: "training",
-            cert_name: "护学培训合格证",
-            expiry_date: sp.training_expiry_date,
-            days_left: daysLeft,
-            expired: !isCertValid(sp.training_expiry_date),
-          });
-        } else if (
-          sp.training_expiry_date &&
-          !isCertValid(sp.training_expiry_date)
-        ) {
-          const daysPast = moment().diff(
-            moment(sp.training_expiry_date),
-            "days",
-          );
-          certs.push({
-            cert_type: "training",
-            cert_name: "护学培训合格证",
-            expiry_date: sp.training_expiry_date,
-            days_left: -daysPast,
-            expired: true,
-          });
-        }
-      }
-
-      if (!type || type === "first_aid") {
-        if (
-          sp.first_aid_expiry_date &&
-          isCertExpiringSoon(sp.first_aid_expiry_date, daysNum)
-        ) {
-          const daysLeft = moment(sp.first_aid_expiry_date).diff(
-            moment(),
-            "days",
-          );
-          certs.push({
-            cert_type: "first_aid",
-            cert_name: "急救资质证",
-            expiry_date: sp.first_aid_expiry_date,
-            days_left: daysLeft,
-            expired: !isCertValid(sp.first_aid_expiry_date),
-          });
-        } else if (
-          sp.first_aid_expiry_date &&
-          !isCertValid(sp.first_aid_expiry_date)
-        ) {
-          const daysPast = moment().diff(
-            moment(sp.first_aid_expiry_date),
-            "days",
-          );
-          certs.push({
-            cert_type: "first_aid",
-            cert_name: "急救资质证",
-            expiry_date: sp.first_aid_expiry_date,
-            days_left: -daysPast,
-            expired: true,
-          });
-        }
-      }
-
-      if (certs.length > 0) {
-        expiringList.push({
-          specialist_id: sp.id,
-          specialist_name: sp.name,
-          phone: sp.phone,
-          employee_no: sp.employee_no,
-          certifications: certs,
-        });
-      }
-    }
-
-    expiringList.sort((a, b) => {
-      const minA = Math.min(...a.certifications.map((c) => c.days_left));
-      const minB = Math.min(...b.certifications.map((c) => c.days_left));
-      return minA - minB;
-    });
-
-    success(res, {
-      check_days: daysNum,
-      total: expiringList.length,
-      list: expiringList,
-    });
+    const result = getExpiringCertifications(db, days, type);
+    success(res, result);
   } catch (err) {
     fail(res, err.message);
   }
@@ -426,15 +155,11 @@ router.get("/incidents/monthly", (req, res) => {
 router.get("/students/attendance", (req, res) => {
   try {
     const { month, route_id, student_id } = req.query;
-    const now = moment();
-    const targetMonth = month || now.format("YYYY-MM");
-    const [year, m] = targetMonth.split("-").map(Number);
-    const startDate = moment([year, m - 1])
-      .startOf("month")
-      .format("YYYY-MM-DD");
-    const endDate = moment([year, m - 1])
-      .endOf("month")
-      .format("YYYY-MM-DD");
+    const {
+      month: targetMonth,
+      start_date: startDate,
+      end_date: endDate,
+    } = getMonthDateRange(month);
 
     let whereClause = "";
     const queryParams = [];
@@ -572,15 +297,11 @@ router.get("/students/:id/attendance-details", (req, res) => {
   try {
     const { id } = req.params;
     const { month } = req.query;
-    const now = moment();
-    const targetMonth = month || now.format("YYYY-MM");
-    const [year, m] = targetMonth.split("-").map(Number);
-    const startDate = moment([year, m - 1])
-      .startOf("month")
-      .format("YYYY-MM-DD");
-    const endDate = moment([year, m - 1])
-      .endOf("month")
-      .format("YYYY-MM-DD");
+    const {
+      month: targetMonth,
+      start_date: startDate,
+      end_date: endDate,
+    } = getMonthDateRange(month);
 
     const student = db
       .prepare(
@@ -830,33 +551,13 @@ router.get("/students/absent-alert", (req, res) => {
 router.get("/overview", (req, res) => {
   try {
     const { month } = req.query;
-    const now = moment();
-    const targetMonth = month || now.format("YYYY-MM");
-    const [year, m] = targetMonth.split("-").map(Number);
-    const startDate = moment([year, m - 1])
-      .startOf("month")
-      .format("YYYY-MM-DD");
-    const endDate = moment([year, m - 1])
-      .endOf("month")
-      .format("YYYY-MM-DD");
+    const {
+      month: targetMonth,
+      start_date: startDate,
+      end_date: endDate,
+    } = getMonthDateRange(month);
 
-    const specialistCount = db
-      .prepare(
-        "SELECT COUNT(*) as cnt FROM specialists WHERE status = 'active'",
-      )
-      .get().cnt;
-    const qualifiedCount = db
-      .prepare(
-        `
-      SELECT COUNT(*) as cnt FROM specialists 
-      WHERE status = 'active' 
-      AND training_certified = 1 
-      AND first_aid_certified = 1
-      AND (training_expiry_date IS NULL OR training_expiry_date >= date('now'))
-      AND (first_aid_expiry_date IS NULL OR first_aid_expiry_date >= date('now'))
-    `,
-      )
-      .get().cnt;
+    const specialistStats = countQualifiedSpecialists(db);
 
     const routeCount = db
       .prepare("SELECT COUNT(*) as cnt FROM routes WHERE status = 'active'")
@@ -909,22 +610,7 @@ router.get("/overview", (req, res) => {
       )
       .get(targetMonth);
 
-    const expiring30 = db
-      .prepare(
-        `
-      SELECT COUNT(*) as cnt FROM specialists
-      WHERE status = 'active' AND (
-        (training_expiry_date IS NOT NULL AND 
-         training_expiry_date >= date('now') AND 
-         training_expiry_date <= date('now', '+30 days'))
-        OR
-        (first_aid_expiry_date IS NOT NULL AND 
-         first_aid_expiry_date >= date('now') AND 
-         first_aid_expiry_date <= date('now', '+30 days'))
-      )
-    `,
-      )
-      .get().cnt;
+    const expiring30 = countExpiringIn30Days(db);
 
     const attendanceRate =
       attendanceStats.total_records > 0
@@ -938,9 +624,9 @@ router.get("/overview", (req, res) => {
       month: targetMonth,
       date_range: { start_date: startDate, end_date: endDate },
       specialists: {
-        total: specialistCount,
-        qualified: qualifiedCount,
-        unqualified: specialistCount - qualifiedCount,
+        total: specialistStats.total,
+        qualified: specialistStats.qualified,
+        unqualified: specialistStats.unqualified,
       },
       routes: {
         active: routeCount,
